@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import json
 
-from PyQt5.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QMessageBox, QWidget
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtGui import QBrush, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
+from PyQt5.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QMessageBox, QWidget
+from PyQt5.QtCore import QPointF, QRectF, QSettings, QSize, Qt, pyqtSignal
 
 from any_keycode_dialog import AnyKeycodeDialog
 from editor.basic_editor import BasicEditor
@@ -13,6 +14,32 @@ from tabbed_keycodes import TabbedKeycodes, keycode_filter_masked
 from util import tr, KeycodeDisplay
 from vial_device import VialKeyboard
 
+
+def create_rotate_icon(clockwise):
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.transparent)
+
+    color = QApplication.palette().color(QPalette.ButtonText)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+
+    pen = QPen(color, 5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    painter.setPen(pen)
+
+    rect = QRectF(14, 16, 36, 36)
+    if clockwise:
+        painter.drawArc(rect, 0, -270 * 16)
+        arrow = QPolygonF([QPointF(40, 16), QPointF(30, 8), QPointF(30, 24)])
+    else:
+        painter.drawArc(rect, 180 * 16, 270 * 16)
+        arrow = QPolygonF([QPointF(24, 16), QPointF(34, 8), QPointF(34, 24)])
+
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QBrush(color))
+    painter.drawPolygon(arrow)
+    painter.end()
+
+    return QIcon(pixmap)
 
 class ClickableWidget(QWidget):
 
@@ -29,15 +56,41 @@ class KeymapEditor(BasicEditor):
         super().__init__()
 
         self.layout_editor = layout_editor
+        self.settings = QSettings("Vial", "Vial")
 
         self.layout_layers = QHBoxLayout()
+        self.layout_rotate = QHBoxLayout()
         self.layout_size = QVBoxLayout()
         layer_label = QLabel(tr("KeymapEditor", "Layer"))
+
+        self.btn_rotate_ccw = SquareButton()
+        self.btn_rotate_ccw.setFocusPolicy(Qt.NoFocus)
+        self.btn_rotate_ccw.setCheckable(False)
+        self.btn_rotate_ccw.setRelSize(1.667)
+        self.btn_rotate_ccw.setIcon(create_rotate_icon(clockwise=False))
+        self.btn_rotate_ccw.setToolTip(tr("KeymapEditor", "Rotate layout counter-clockwise 90°"))
+        self.btn_rotate_ccw.clicked.connect(lambda: self.rotate_layout(-90))
+
+        self.btn_rotate_cw = SquareButton()
+        self.btn_rotate_cw.setFocusPolicy(Qt.NoFocus)
+        self.btn_rotate_cw.setCheckable(False)
+        self.btn_rotate_cw.setRelSize(1.667)
+        self.btn_rotate_cw.setIcon(create_rotate_icon(clockwise=True))
+        self.btn_rotate_cw.setToolTip(tr("KeymapEditor", "Rotate layout clockwise 90°"))
+        self.btn_rotate_cw.clicked.connect(lambda: self.rotate_layout(90))
+
+        icon_px = int(round(self.btn_rotate_ccw.sizeHint().height() * 0.75))
+        self.btn_rotate_ccw.setIconSize(QSize(icon_px, icon_px))
+        self.btn_rotate_cw.setIconSize(QSize(icon_px, icon_px))
+
+        self.layout_rotate.addWidget(self.btn_rotate_ccw)
+        self.layout_rotate.addWidget(self.btn_rotate_cw)
 
         layout_labels_container = QHBoxLayout()
         layout_labels_container.addWidget(layer_label)
         layout_labels_container.addLayout(self.layout_layers)
         layout_labels_container.addStretch()
+        layout_labels_container.addLayout(self.layout_rotate)
         layout_labels_container.addLayout(self.layout_size)
 
         # contains the actual keyboard
@@ -70,6 +123,37 @@ class KeymapEditor(BasicEditor):
 
         self.device = None
         KeycodeDisplay.notify_keymap_override(self)
+
+    def rotation_settings_key(self, device):
+        if device is None or device.keyboard is None:
+            return None
+        if device.keyboard.keyboard_id not in (-1, None):
+            return "rotation/{:016x}".format(device.keyboard.keyboard_id)
+        if "vendor_id" in device.desc and "product_id" in device.desc:
+            return "rotation/vid_{:04x}_pid_{:04x}".format(
+                device.desc["vendor_id"], device.desc["product_id"])
+        return "rotation/default"
+
+    def load_rotation(self, device):
+        key = self.rotation_settings_key(device)
+        if key is None:
+            return 0
+        rotation = self.settings.value(key, 0, int)
+        return rotation if rotation in (0, 90, 180, 270) else 0
+
+    def save_rotation(self, device, rotation):
+        key = self.rotation_settings_key(device)
+        if key is not None:
+            self.settings.setValue(key, rotation)
+            self.settings.sync()
+
+    def rotate_layout(self, delta):
+        if self.keyboard is None:
+            return
+        rotation = (self.container.get_rotation() + delta) % 360
+        self.container.set_rotation(rotation)
+        self.save_rotation(self.device, rotation)
+        self.refresh_layer_display()
 
     def on_empty_space_clicked(self):
         self.container.deselect()
@@ -118,6 +202,7 @@ class KeymapEditor(BasicEditor):
             self.rebuild_layers()
 
             self.container.set_keys(self.keyboard.keys, self.keyboard.encoders)
+            self.container.set_rotation(self.load_rotation(device))
 
             self.current_layer = 0
             self.on_layout_changed()

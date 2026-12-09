@@ -38,6 +38,86 @@ FAKE_KEYBOARD = """
 """
 
 
+FAKE_KEYBOARD_3X1 = """
+{
+  "matrix": {
+    "rows": 1,
+    "cols": 3
+  },
+  "layouts": {
+    "keymap": [
+      [
+        "0,0",
+        "0,1",
+        "0,2"
+      ]
+    ]
+  }
+}
+"""
+
+
+def test_keymap_rotation_and_persistence(qtbot):
+    """ Tests rotating keyboard layout CCW/CW, upright labels, visual-only binds, and persistence """
+    from PyQt5.QtCore import QSettings
+
+    settings = QSettings("Vial", "Vial")
+    settings_key = "rotation/f00dfacedeadbeef"
+    settings.remove(settings_key)
+    settings.sync()
+
+    try:
+        mw, vk = prepare(qtbot, FAKE_KEYBOARD_3X1)
+        vk.keymap[0][0][0] = 0x04    # KC_A
+        vk.keymap[0][0][1] = 0x0106  # LCTL(KC_C)
+        vk.keymap[0][0][2] = 0x05    # KC_B
+        mw.keymap_editor.keyboard.reload_keymap()
+        mw.keymap_editor.refresh_layer_display()
+
+        ke = mw.keymap_editor
+        c = ke.container
+
+        assert not ke.btn_rotate_ccw.icon().isNull()
+        assert not ke.btn_rotate_cw.icon().isNull()
+        assert c.get_rotation() == 0
+        assert c.width > c.height
+
+        qtbot.mouseClick(ke.btn_rotate_cw, qt_api.QtCore.Qt.MouseButton.LeftButton)
+        assert c.get_rotation() == 90
+        assert c.height > c.width
+
+        assert [vk.keymap[0][0][0], vk.keymap[0][0][1], vk.keymap[0][0][2]] == [0x04, 0x0106, 0x05]
+        for w in c.widgets:
+            assert w.rotation_angle == 0
+        texts = {(w.desc.row, w.desc.col): (w.text, w.mask_text) for w in c.widgets}
+        assert texts[(0, 0)] == ("A", "")
+        assert texts[(0, 1)] == ("LCtl", "C")
+        assert texts[(0, 2)] == ("B", "")
+
+        qtbot.mouseClick(ke.btn_rotate_cw, qt_api.QtCore.Qt.MouseButton.LeftButton)
+        assert c.get_rotation() == 180
+        assert c.width > c.height
+        qtbot.mouseClick(ke.btn_rotate_cw, qt_api.QtCore.Qt.MouseButton.LeftButton)
+        assert c.get_rotation() == 270
+        assert c.height > c.width
+        qtbot.mouseClick(ke.btn_rotate_cw, qt_api.QtCore.Qt.MouseButton.LeftButton)
+        assert c.get_rotation() == 0
+
+        qtbot.mouseClick(ke.btn_rotate_ccw, qt_api.QtCore.Qt.MouseButton.LeftButton)
+        assert c.get_rotation() == 270
+        qtbot.mouseClick(ke.btn_rotate_ccw, qt_api.QtCore.Qt.MouseButton.LeftButton)
+        assert c.get_rotation() == 180
+        assert [vk.keymap[0][0][0], vk.keymap[0][0][1], vk.keymap[0][0][2]] == [0x04, 0x0106, 0x05]
+
+        mw.close()
+        mw2, vk2 = prepare(qtbot, FAKE_KEYBOARD_3X1)
+        assert mw2.keymap_editor.container.get_rotation() == 180
+        mw2.close()
+    finally:
+        settings.remove(settings_key)
+        settings.sync()
+
+
 def mock_enumerate():
     return [{
         "vendor_id": 0xDEAD,

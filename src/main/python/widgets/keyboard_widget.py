@@ -12,7 +12,7 @@ from themes import Theme
 
 class KeyWidget:
 
-    def __init__(self, desc, scale, shift_x=0, shift_y=0):
+    def __init__(self, desc, scale, shift_x=0, shift_y=0, rotation=0):
         self.active = False
         self.on = False
         self.masked = False
@@ -24,28 +24,55 @@ class KeyWidget:
         self.color = None
         self.mask_color = None
         self.scale = 0
+        self.rotation = -1
 
         self.rotation_angle = desc.rotation_angle
 
         self.has2 = desc.width2 != desc.width or desc.height2 != desc.height or desc.x2 != 0 or desc.y2 != 0
 
-        self.update_position(scale, shift_x, shift_y)
+        self.update_position(scale, shift_x, shift_y, rotation)
 
-    def update_position(self, scale, shift_x=0, shift_y=0):
-        if self.scale != scale or self.shift_x != shift_x or self.shift_y != shift_y:
+    def update_position(self, scale, shift_x=0, shift_y=0, rotation=0):
+        if self.scale != scale or self.shift_x != shift_x or self.shift_y != shift_y or self.rotation != rotation:
             self.scale = scale
+            self.rotation = rotation
             self.size = self.scale * (KEY_SIZE_RATIO + KEY_SPACING_RATIO)
             spacing = self.scale * KEY_SPACING_RATIO
 
-            self.rotation_x = self.size * self.desc.rotation_x
-            self.rotation_y = self.size * self.desc.rotation_y
+            rx = self.size * self.desc.rotation_x
+            ry = self.size * self.desc.rotation_y
+
+            px = self.size * self.desc.x
+            py = self.size * self.desc.y
+            pw = self.size * self.desc.width
+            ph = self.size * self.desc.height
+
+            px2 = px + self.size * self.desc.x2
+            py2 = py + self.size * self.desc.y2
+            pw2 = self.size * self.desc.width2
+            ph2 = self.size * self.desc.height2
+
+            if rotation == 90:
+                self.rotation_x, self.rotation_y = -ry, rx
+                self.x, self.y, w, h = -(py + ph), px, ph, pw
+                self.x2, self.y2, w2, h2 = -(py2 + ph2), px2, ph2, pw2
+            elif rotation == 180:
+                self.rotation_x, self.rotation_y = -rx, -ry
+                self.x, self.y, w, h = -(px + pw), -(py + ph), pw, ph
+                self.x2, self.y2, w2, h2 = -(px2 + pw2), -(py2 + ph2), pw2, ph2
+            elif rotation == 270:
+                self.rotation_x, self.rotation_y = ry, -rx
+                self.x, self.y, w, h = py, -(px + pw), ph, pw
+                self.x2, self.y2, w2, h2 = py2, -(px2 + pw2), ph2, pw2
+            else:
+                self.rotation_x, self.rotation_y = rx, ry
+                self.x, self.y, w, h = px, py, pw, ph
+                self.x2, self.y2, w2, h2 = px2, py2, pw2, ph2
 
             self.shift_x = shift_x
             self.shift_y = shift_y
-            self.x = self.size * self.desc.x
-            self.y = self.size * self.desc.y
-            self.w = self.size * self.desc.width - spacing
-            self.h = self.size * self.desc.height - spacing
+            self.w = w - spacing
+            self.h = h - spacing
 
             self.rect = QRect(
                 round(self.x),
@@ -257,6 +284,7 @@ class KeyboardWidget(QWidget):
     def __init__(self, layout_editor):
         super().__init__()
 
+        self.rotation = 0
         self.enabled = True
         self.scale = 1
         self.padding = KEYBOARD_WIDGET_PADDING
@@ -277,6 +305,12 @@ class KeyboardWidget(QWidget):
         self.width = self.height = 0
         self.active_key = None
         self.active_mask = False
+
+    def set_rotation(self, rotation):
+        self.rotation = rotation % 360
+
+    def get_rotation(self):
+        return self.rotation
 
     def set_keys(self, keys, encoders):
         self.common_widgets = []
@@ -301,16 +335,16 @@ class KeyboardWidget(QWidget):
 
         # place common widgets, that is, ones which are always displayed and require no extra transforms
         for widget in self.common_widgets:
-            widget.update_position(scale_factor)
+            widget.update_position(scale_factor, 0, 0, self.rotation)
             self.widgets.append(widget)
 
-        # top-left position for specific layout
+        # top-left position for specific layout (computed in unrotated space)
         layout_x = defaultdict(lambda: defaultdict(lambda: 1e6))
         layout_y = defaultdict(lambda: defaultdict(lambda: 1e6))
 
         # determine top-left position for every layout option
         for widget in self.widgets_for_layout:
-            widget.update_position(scale_factor)
+            widget.update_position(scale_factor, 0, 0, 0)
             idx, opt = widget.desc.layout_index, widget.desc.layout_option
             p = widget.polygon.boundingRect().topLeft()
             layout_x[idx][opt] = min(layout_x[idx][opt], p.x())
@@ -320,9 +354,15 @@ class KeyboardWidget(QWidget):
         for widget in self.widgets_for_layout:
             idx, opt = widget.desc.layout_index, widget.desc.layout_option
             if opt == self.layout_editor.get_choice(idx):
-                shift_x = layout_x[idx][opt] - layout_x[idx][0]
-                shift_y = layout_y[idx][opt] - layout_y[idx][0]
-                widget.update_position(scale_factor, -shift_x, -shift_y)
+                shift_x = -(layout_x[idx][opt] - layout_x[idx][0])
+                shift_y = -(layout_y[idx][opt] - layout_y[idx][0])
+                if self.rotation == 90:
+                    shift_x, shift_y = -shift_y, shift_x
+                elif self.rotation == 180:
+                    shift_x, shift_y = -shift_x, -shift_y
+                elif self.rotation == 270:
+                    shift_x, shift_y = shift_y, -shift_x
+                widget.update_position(scale_factor, shift_x, shift_y, self.rotation)
                 self.widgets.append(widget)
 
         # at this point some widgets on left side might be cutoff, or there may be too much empty space
@@ -335,7 +375,7 @@ class KeyboardWidget(QWidget):
                 top_y = min(top_y, p.y())
         for widget in self.widgets:
             widget.update_position(widget.scale, widget.shift_x - top_x + self.padding,
-                                   widget.shift_y - top_y + self.padding)
+                                   widget.shift_y - top_y + self.padding, self.rotation)
 
     def update_layout(self):
         """ Updates self.widgets for the currently active layout """
