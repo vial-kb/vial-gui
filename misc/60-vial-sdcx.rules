@@ -1,0 +1,15 @@
+# Lets Vial talk to SDCX-family macro keypads (vendor firmware) without root.
+#
+# Vial opens the keypad's vendor HID interface through hidraw. On most
+# distributions hidraw nodes are root-only, and the keypad then does not show
+# up in Vial's device list.
+#
+# Install:
+#     sudo cp 60-vial-sdcx.rules /etc/udev/rules.d/
+#     sudo udevadm control --reload-rules && sudo udevadm trigger
+# then unplug the keypad and plug it back in.
+
+# k16_n3 (16 keys, 3 dials) and its twins
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="36ae", ATTRS{idProduct}=="2475", MODE="0660", TAG+="uaccess", TAG+="udev-acl"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0816", ATTRS{idProduct}=="2475", MODE="0660", TAG+="uaccess", TAG+="udev-acl"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="6d7d", ATTRS{idProduct}=="dcfc", MODE="0660", TAG+="uaccess", TAG+="udev-acl"

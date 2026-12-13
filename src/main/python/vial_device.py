@@ -103,3 +103,42 @@ class VialDummyKeyboard(VialKeyboard):
 
     def close(self):
         pass
+
+
+class SdcxKeyboardDevice(VialKeyboard):
+    """ An SDCX-family keypad (vendor protocol), driven through sdcx.SdcxKeyboard """
+
+    SETTINGS_KEY = "sdcx/slot_map/{:04x}_{:04x}"
+
+    def __init__(self, dev, model):
+        super().__init__(dev)
+        self.model = model
+
+    def saved_slot_map(self):
+        from PyQt5.QtCore import QSettings
+        key = self.SETTINGS_KEY.format(self.desc["vendor_id"], self.desc["product_id"])
+        return QSettings("Vial", "Vial").value(key, None)
+
+    def save_slot_map(self, name):
+        from PyQt5.QtCore import QSettings
+        key = self.SETTINGS_KEY.format(self.desc["vendor_id"], self.desc["product_id"])
+        QSettings("Vial", "Vial").setValue(key, name)
+
+    def open(self, override_json=None):
+        from sdcx.keyboard import SdcxKeyboard
+
+        VialDevice.open(self, override_json)
+        self.keyboard = SdcxKeyboard(self.dev, self.model, self.desc["vendor_id"], self.desc["product_id"],
+                                     slot_map=self.saved_slot_map())
+        self.keyboard.reload()
+
+    def title(self):
+        s = "{} {}".format(self.desc.get("manufacturer_string") or "",
+                           self.desc.get("product_string") or "").strip()
+        if not s:
+            s = self.model.name
+        return "{} [SDCX]".format(s)
+
+    def get_uid(self):
+        # only used by the firmware updater, which never targets these keypads
+        return b""

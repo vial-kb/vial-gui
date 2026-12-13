@@ -32,6 +32,11 @@ class ProtocolError(Exception):
     pass
 
 
+class KeycodeNotSupported(Exception):
+    """ The keyboard cannot store this keycode (raised by non-QMK backends, e.g. SDCX keypads) """
+    pass
+
+
 class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, ProtocolKeyOverride, ProtocolAltRepeatKey):
     """ Low-level communication with a vial-enabled keyboard """
 

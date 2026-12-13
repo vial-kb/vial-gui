@@ -9,6 +9,7 @@ from any_keycode_dialog import AnyKeycodeDialog
 from editor.basic_editor import BasicEditor
 from widgets.keyboard_widget import KeyboardWidget, EncoderWidget
 from keycodes.keycodes import Keycode
+from protocol.keyboard_comm import KeycodeNotSupported
 from widgets.square_button import SquareButton
 from tabbed_keycodes import TabbedKeycodes, keycode_filter_masked
 from util import tr, KeycodeDisplay
@@ -226,8 +227,13 @@ class KeymapEditor(BasicEditor):
                                        QMessageBox.Yes | QMessageBox.No)
             if ret != QMessageBox.Yes:
                 return
-        self.keyboard.restore_layout(data)
+        warnings = self.keyboard.restore_layout(data)
         self.refresh_layer_display()
+        if warnings:
+            QMessageBox.warning(self.widget(), "",
+                                tr("KeymapEditor", "Some of the saved layout could not be stored on this "
+                                                   "keyboard and was skipped:") + "\n\n" +
+                                "\n".join(warnings[:20]) + ("\n..." if len(warnings) > 20 else ""))
 
     def on_any_keycode(self):
         if self.container.active_key is None:
@@ -279,10 +285,15 @@ class KeymapEditor(BasicEditor):
         if self.container.active_key is None:
             return
 
-        if isinstance(self.container.active_key, EncoderWidget):
-            self.set_key_encoder(keycode)
-        else:
-            self.set_key_matrix(keycode)
+        try:
+            if isinstance(self.container.active_key, EncoderWidget):
+                self.set_key_encoder(keycode)
+            else:
+                self.set_key_matrix(keycode)
+        except KeycodeNotSupported as e:
+            QMessageBox.warning(self.widget(), "", str(e))
+            self.refresh_layer_display()
+            return
 
         self.container.select_next()
 

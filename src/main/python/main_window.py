@@ -25,6 +25,7 @@ from editor.layout_editor import LayoutEditor
 from editor.macro_recorder import MacroRecorder
 from editor.qmk_settings import QmkSettings
 from editor.rgb_configurator import RGBConfigurator
+from editor.sdcx_device import SdcxDeviceEditor
 from tabbed_keycodes import TabbedKeycodes
 from editor.tap_dance import TapDance
 from unlocker import Unlocker
@@ -85,12 +86,14 @@ class MainWindow(QMainWindow):
         self.qmk_settings = QmkSettings()
         self.matrix_tester = MatrixTest(self.layout_editor)
         self.rgb_configurator = RGBConfigurator()
+        self.sdcx_device = SdcxDeviceEditor()
+        self.sdcx_device.changed.connect(self.on_sdcx_changed)
 
         self.editors = [(self.keymap_editor, "Keymap"), (self.layout_editor, "Layout"), (self.macro_recorder, "Macros"),
                         (self.rgb_configurator, "Lighting"), (self.tap_dance, "Tap Dance"), (self.combos, "Combos"),
                         (self.key_override, "Key Overrides"), (self.alt_repeat_key, "Alt Repeat Key"),
                         (self.qmk_settings, "QMK Settings"), (self.matrix_tester, "Matrix tester"),
-                        (self.firmware_flasher, "Firmware updater")]
+                        (self.sdcx_device, "Device"), (self.firmware_flasher, "Firmware updater")]
 
         Unlocker.global_layout_editor = self.layout_editor
         Unlocker.global_main_window = self
@@ -323,8 +326,12 @@ class MainWindow(QMainWindow):
         self.refresh_tabs()
 
     def rebuild(self):
-        # don't show "Security" menu for bootloader mode, as the bootloader is inherently insecure
-        self.security_menu.menuAction().setVisible(isinstance(self.autorefresh.current_device, VialKeyboard))
+        # don't show "Security" menu for bootloader mode, as the bootloader is inherently insecure;
+        # SDCX keypads have no Vial lock and no bootloader Vial may enter either
+        is_sdcx = isinstance(self.autorefresh.current_device, VialKeyboard) and \
+            getattr(self.autorefresh.current_device.keyboard, "is_sdcx", False)
+        self.security_menu.menuAction().setVisible(isinstance(self.autorefresh.current_device, VialKeyboard)
+                                                   and not is_sdcx)
 
         self.about_keyboard_act.setVisible(False)
         if isinstance(self.autorefresh.current_device, VialKeyboard):
@@ -338,8 +345,14 @@ class MainWindow(QMainWindow):
 
         for e in [self.layout_editor, self.keymap_editor, self.firmware_flasher, self.macro_recorder,
                   self.tap_dance, self.combos, self.key_override, self.alt_repeat_key,
-                  self.qmk_settings, self.matrix_tester, self.rgb_configurator]:
+                  self.qmk_settings, self.matrix_tester, self.rgb_configurator, self.sdcx_device]:
             e.rebuild(self.autorefresh.current_device)
+
+    def on_sdcx_changed(self):
+        """ An SDCX profile, slot numbering or reset changed what the other editors show """
+        current = self.tabs.currentIndex()
+        self.rebuild()
+        self.tabs.setCurrentIndex(current)
 
     def refresh_tabs(self):
         self.tabs.clear()
@@ -405,7 +418,8 @@ class MainWindow(QMainWindow):
             self.autorefresh.current_device.keyboard.lock()
 
     def reboot_to_bootloader(self):
-        if isinstance(self.autorefresh.current_device, VialKeyboard):
+        if isinstance(self.autorefresh.current_device, VialKeyboard) and \
+                not getattr(self.autorefresh.current_device.keyboard, "is_sdcx", False):
             Unlocker.unlock(self.autorefresh.current_device.keyboard)
             self.autorefresh.current_device.keyboard.reset()
 
