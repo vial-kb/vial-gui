@@ -77,8 +77,14 @@ jobs:
     - name: Install Visual C++ Redistributable
       run: |
         Invoke-WebRequest -Uri "https://download.microsoft.com/download/3/2/2/3224B87F-CFA0-4E70-BDA3-3DE650EFEBA5/vcredist_x64.exe" -OutFile "vcredist_x64.exe"
-        Start-Process -FilePath "vcredist_x64.exe" -ArgumentList "/install", "/quiet", "/norestart" -Wait
+        $p = Start-Process -FilePath "vcredist_x64.exe" -ArgumentList "/install", "/quiet", "/norestart" -Wait -PassThru
+        Write-Host "vcredist_x64 exit code: $($p.ExitCode)"
         Remove-Item "vcredist_x64.exe"
+        if (-not (Test-Path "$env:SystemRoot\System32\msvcr110.dll")) {
+          Write-Host "msvcr110.dll missing, installing vcredist2012 via Chocolatey"
+          choco install vcredist2012 -y --no-progress
+        }
+        if (-not (Test-Path "$env:SystemRoot\System32\msvcr110.dll")) { Write-Error "msvcr110.dll not found after installing VC++ 2012 redistributable" }
 
     - name: Build
       run: |
