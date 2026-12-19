@@ -3,9 +3,11 @@ from PyQt5 import QtCore
 from PyQt5.QtCore import pyqtSignal, QObject
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import QWidget, QPushButton, QHBoxLayout, QSizePolicy, QGridLayout, QLabel, QSlider, \
-    QComboBox, QColorDialog, QCheckBox, QDialog, QVBoxLayout, QDialogButtonBox
+    QComboBox, QColorDialog, QCheckBox, QDialog, QVBoxLayout, QDialogButtonBox, QMessageBox
 
 from editor.basic_editor import BasicEditor
+from editor.key_colors_editor import KeyColorsPanel
+from protocol.key_colors import KEY_COLORS_EFFECT_ID
 from widgets.clickable_label import ClickableLabel
 from util import tr
 from vial_device import VialKeyboard
@@ -69,7 +71,7 @@ class VialRGBEffect:
 
 VIALRGB_EFFECTS = [
     VialRGBEffect(0, "Disable"),
-    VialRGBEffect(1, "Direct Control"),
+    VialRGBEffect(1, "Direct Control (host software)"),
     VialRGBEffect(2, "Solid Color"),
     VialRGBEffect(3, "Alphas Mods"),
     VialRGBEffect(4, "Gradient Up Down"),
@@ -326,7 +328,34 @@ class VialRGBHandler(BasicHandler):
         self.keyboard.set_vialrgb_speed(value)
 
     def on_rgb_effect_changed(self, index):
-        self.keyboard.set_vialrgb_mode(self.effects[index].idx)
+        if index < 0 or index >= len(self.effects):
+            return
+        idx = self.effects[index].idx
+        try:
+            if idx == KEY_COLORS_EFFECT_ID:
+                # per-key colours are their own effect in the key_colors module, not a VialRGB mode
+                self.keyboard.key_colors_activate(full_brightness=True)
+            else:
+                self.keyboard.key_colors_active = False
+                self.keyboard.set_vialrgb_mode(idx)
+        except RuntimeError as e:
+            QMessageBox.warning(None, "", str(e))
+        # refresh the tab: shows/hides the per-key page and the colour/brightness/speed controls
+        self.update.emit()
+
+    def direct_per_key(self):
+        return self.valid() and getattr(self.keyboard, "key_colors_active", False)
+
+    def show(self):
+        super().show()
+        self.update_visibility()
+
+    def update_visibility(self):
+        # the per-key page sets colour and brightness itself, so these would only conflict
+        direct = self.direct_per_key()
+        for w in (self.lbl_rgb_color, self.rgb_color, self.lbl_rgb_brightness, self.rgb_brightness,
+                  self.lbl_rgb_speed, self.rgb_speed):
+            w.setVisible(not direct)
 
     def on_rgb_color(self):
         self.dlg_color = QColorDialog()
@@ -356,6 +385,10 @@ class VialRGBHandler(BasicHandler):
         for effect in VIALRGB_EFFECTS:
             if effect.idx in self.keyboard.rgb_supported_effects:
                 self.effects.append(effect)
+        if getattr(self.keyboard, "key_colors_supported", False):
+            # right after "Disable", so it's easy to find
+            pos = 1 if self.effects and self.effects[0].idx == 0 else 0
+            self.effects.insert(pos, VialRGBEffect(KEY_COLORS_EFFECT_ID, "Direct Per-Key Control"))
 
         self.rgb_effect.clear()
         for effect in self.effects:
@@ -366,10 +399,12 @@ class VialRGBHandler(BasicHandler):
             return
 
         self.rebuild_effects()
+        current = KEY_COLORS_EFFECT_ID if self.direct_per_key() else self.keyboard.rgb_mode
         for x, effect in enumerate(self.effects):
-            if effect.idx == self.keyboard.rgb_mode:
+            if effect.idx == current:
                 self.rgb_effect.setCurrentIndex(x)
                 break
+        self.update_visibility()
         self.rgb_brightness.setMaximum(self.keyboard.rgb_maximum_brightness)
         self.rgb_brightness.setValue(self.keyboard.rgb_hsv[2])
         self.rgb_speed.setValue(self.keyboard.rgb_speed)
@@ -578,7 +613,7 @@ class SdcxLightingHandler(BasicHandler):
 
 class RGBConfigurator(BasicEditor):
 
-    def __init__(self):
+    def __init__(self, layout_editor=None):
         super().__init__()
 
         self.addStretch()
@@ -600,6 +635,11 @@ class RGBConfigurator(BasicEditor):
         self.handler_sdcx.update.connect(self.update_from_keyboard)
         self.handlers = [self.handler_backlight, self.handler_rgblight, self.handler_vialrgb, self.handler_sdcx]
 
+        # "Direct Per-Key Control": per-key colour editor, shown in place of the colour/brightness/speed controls
+        self.key_colors_panel = KeyColorsPanel(layout_editor)
+        self.key_colors_panel.hide()
+        self.addWidget(self.key_colors_panel, 1)
+
         self.addStretch()
         buttons = QHBoxLayout()
         buttons.addStretch()
@@ -609,7 +649,30 @@ class RGBConfigurator(BasicEditor):
         self.addLayout(buttons)
 
     def on_save(self):
+        # per-key colours are saved separately from the effect / brightness settings
+        if self.key_colors_panel.isVisible() or self.key_colors_panel.dirty:
+            if not self.key_colors_panel.commit():
+                return
         self.device.keyboard.save_rgb()
+
+    def key_colors_available(self):
+        return isinstance(self.device, VialKeyboard) and self.device.keyboard.lighting_vialrgb \
+               and getattr(self.device.keyboard, "key_colors_supported", False)
+
+    def update_key_colors_panel(self):
+        show = self.key_colors_available() and self.device.keyboard.key_colors_active \
+               and self.key_colors_panel.device is self.device
+        self.key_colors_panel.setVisible(bool(show))
+        if show:
+            self.key_colors_panel.reload_rotation()
+            self.key_colors_panel.ensure_loaded()
+            self.key_colors_panel.refresh()
+
+    def activate(self):
+        # the Keymap tab may have rotated the layout meanwhile
+        if self.key_colors_panel.isVisible():
+            self.key_colors_panel.reload_rotation()
+            self.key_colors_panel.refresh()
 
     def valid(self):
         return isinstance(self.device, VialKeyboard) and \
@@ -633,6 +696,7 @@ class RGBConfigurator(BasicEditor):
             h.update_from_keyboard()
 
         self.unblock_signals()
+        self.update_key_colors_panel()
 
     def rebuild(self, device):
         super().rebuild(device)
@@ -647,3 +711,7 @@ class RGBConfigurator(BasicEditor):
         self.save_btn.setVisible(not getattr(self.device.keyboard, "lighting_sdcx", False))
 
         self.update_from_keyboard()
+
+        # per-key colour page: needs the key_colors status read by update_from_keyboard above
+        self.key_colors_panel.set_device(self.device if self.key_colors_available() else None)
+        self.update_key_colors_panel()

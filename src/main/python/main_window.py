@@ -85,7 +85,7 @@ class MainWindow(QMainWindow):
         QmkSettings.initialize(appctx)
         self.qmk_settings = QmkSettings()
         self.matrix_tester = MatrixTest(self.layout_editor)
-        self.rgb_configurator = RGBConfigurator()
+        self.rgb_configurator = RGBConfigurator(self.layout_editor)
         self.sdcx_device = SdcxDeviceEditor()
         self.sdcx_device.changed.connect(self.on_sdcx_changed)
 

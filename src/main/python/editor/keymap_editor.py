@@ -148,6 +148,14 @@ class KeymapEditor(BasicEditor):
             self.settings.setValue(key, rotation)
             self.settings.sync()
 
+    def activate(self):
+        # the Lighting tab's per-key page may have rotated the layout meanwhile
+        if self.valid() and self.keyboard is not None:
+            rotation = self.load_rotation(self.device)
+            if rotation != self.container.get_rotation():
+                self.container.set_rotation(rotation)
+                self.refresh_layer_display()
+
     def rotate_layout(self, delta):
         if self.keyboard is None:
             return
