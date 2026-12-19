@@ -73,7 +73,14 @@ class AboutKeyboard(QDialog):
         text += "Device: {}\n".format(desc["path"])
         text += "\n"
 
-        if self.keyboard.sideload:
+        if getattr(self.keyboard, "is_sdcx", False):
+            cfg = self.keyboard.config
+            text += "SDCX keypad (vendor firmware, driven through Vial's translation layer)\n"
+            text += "Model: {}\n".format(self.keyboard.model.name)
+            text += "Firmware: {:04X}, SDCX protocol {}\n".format(cfg.firmware, cfg.protocol_version)
+            text += "Serial: {}\n".format(cfg.serial or "-")
+            text += "Slot numbering: {}\n\n".format(self.keyboard.slot_map_name)
+        elif self.keyboard.sideload:
             text += "Sideloaded JSON, Vial functionality is disabled\n\n"
         elif self.keyboard.vial_protocol < 0:
             text += "VIA keyboard, Vial functionality is disabled\n\n"

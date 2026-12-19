@@ -3,9 +3,11 @@ from PyQt5 import QtCore
 from PyQt5.QtCore import pyqtSignal, QObject
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import QWidget, QPushButton, QHBoxLayout, QSizePolicy, QGridLayout, QLabel, QSlider, \
-    QComboBox, QColorDialog, QCheckBox
+    QComboBox, QColorDialog, QCheckBox, QDialog, QVBoxLayout, QDialogButtonBox, QMessageBox
 
 from editor.basic_editor import BasicEditor
+from editor.key_colors_editor import KeyColorsPanel
+from protocol.key_colors import KEY_COLORS_EFFECT_ID
 from widgets.clickable_label import ClickableLabel
 from util import tr
 from vial_device import VialKeyboard
@@ -69,7 +71,7 @@ class VialRGBEffect:
 
 VIALRGB_EFFECTS = [
     VialRGBEffect(0, "Disable"),
-    VialRGBEffect(1, "Direct Control"),
+    VialRGBEffect(1, "Direct Control (host software)"),
     VialRGBEffect(2, "Solid Color"),
     VialRGBEffect(3, "Alphas Mods"),
     VialRGBEffect(4, "Gradient Up Down"),
@@ -326,7 +328,34 @@ class VialRGBHandler(BasicHandler):
         self.keyboard.set_vialrgb_speed(value)
 
     def on_rgb_effect_changed(self, index):
-        self.keyboard.set_vialrgb_mode(self.effects[index].idx)
+        if index < 0 or index >= len(self.effects):
+            return
+        idx = self.effects[index].idx
+        try:
+            if idx == KEY_COLORS_EFFECT_ID:
+                # per-key colours are their own effect in the key_colors module, not a VialRGB mode
+                self.keyboard.key_colors_activate(full_brightness=True)
+            else:
+                self.keyboard.key_colors_active = False
+                self.keyboard.set_vialrgb_mode(idx)
+        except RuntimeError as e:
+            QMessageBox.warning(None, "", str(e))
+        # refresh the tab: shows/hides the per-key page and the colour/brightness/speed controls
+        self.update.emit()
+
+    def direct_per_key(self):
+        return self.valid() and getattr(self.keyboard, "key_colors_active", False)
+
+    def show(self):
+        super().show()
+        self.update_visibility()
+
+    def update_visibility(self):
+        # the per-key page sets colour and brightness itself, so these would only conflict
+        direct = self.direct_per_key()
+        for w in (self.lbl_rgb_color, self.rgb_color, self.lbl_rgb_brightness, self.rgb_brightness,
+                  self.lbl_rgb_speed, self.rgb_speed):
+            w.setVisible(not direct)
 
     def on_rgb_color(self):
         self.dlg_color = QColorDialog()
@@ -356,6 +385,10 @@ class VialRGBHandler(BasicHandler):
         for effect in VIALRGB_EFFECTS:
             if effect.idx in self.keyboard.rgb_supported_effects:
                 self.effects.append(effect)
+        if getattr(self.keyboard, "key_colors_supported", False):
+            # right after "Disable", so it's easy to find
+            pos = 1 if self.effects and self.effects[0].idx == 0 else 0
+            self.effects.insert(pos, VialRGBEffect(KEY_COLORS_EFFECT_ID, "Direct Per-Key Control"))
 
         self.rgb_effect.clear()
         for effect in self.effects:
@@ -366,10 +399,12 @@ class VialRGBHandler(BasicHandler):
             return
 
         self.rebuild_effects()
+        current = KEY_COLORS_EFFECT_ID if self.direct_per_key() else self.keyboard.rgb_mode
         for x, effect in enumerate(self.effects):
-            if effect.idx == self.keyboard.rgb_mode:
+            if effect.idx == current:
                 self.rgb_effect.setCurrentIndex(x)
                 break
+        self.update_visibility()
         self.rgb_brightness.setMaximum(self.keyboard.rgb_maximum_brightness)
         self.rgb_brightness.setValue(self.keyboard.rgb_hsv[2])
         self.rgb_speed.setValue(self.keyboard.rgb_speed)
@@ -379,9 +414,206 @@ class VialRGBHandler(BasicHandler):
         return isinstance(self.device, VialKeyboard) and self.device.keyboard.lighting_vialrgb
 
 
+class SdcxKeyColorDialog(QDialog):
+    """ Per-key colours of an SDCX keypad, one swatch per pad key """
+
+    def __init__(self, keyboard):
+        super().__init__()
+        self.keyboard = keyboard
+        self.setWindowTitle(tr("RGBConfigurator", "Key colours"))
+
+        layout = QVBoxLayout()
+        layout.addWidget(QLabel(tr("RGBConfigurator", "Click a key to choose its colour. Colours show in the "
+                                                      "per-key colour effect.")))
+        grid = QGridLayout()
+        model = keyboard.model
+        self.swatches = []
+        for idx, slot in enumerate(model.pad_slots(keyboard.slot_map_name)):
+            row, col = divmod(idx, model.pad_cols)
+            sw = ClickableLabel()
+            sw.setMinimumSize(48, 48)
+            sw.setAlignment(QtCore.Qt.AlignCenter)
+            sw.setText(str(idx + 1))
+            sw.clicked.connect(lambda s=slot, w=sw: self.on_swatch(s, w))
+            grid.addWidget(sw, row, col)
+            self.swatches.append((slot, sw))
+            self.paint(slot, sw)
+        layout.addLayout(grid)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.setLayout(layout)
+
+    def color_of(self, slot):
+        colors = self.keyboard.colors
+        r, g, b = colors[slot] if slot < len(colors) else (0, 0, 0)
+        return QColor(r, g, b)
+
+    def paint(self, slot, sw):
+        c = self.color_of(slot)
+        text = "#000000" if c.lightness() > 128 else "#ffffff"
+        sw.setStyleSheet("QLabel {{ background-color: {}; color: {}; border: 1px solid #888; }}"
+                         .format(c.name(), text))
+
+    def on_swatch(self, slot, sw):
+        color = QColorDialog.getColor(self.color_of(slot), self)
+        if not color.isValid():
+            return
+        self.keyboard.set_sdcx_key_color(slot, (color.red(), color.green(), color.blue()))
+        self.paint(slot, sw)
+
+
+class SdcxLightingHandler(BasicHandler):
+    """ Lighting of an SDCX keypad: effect, brightness, speed, direction, colour, per-key colours """
+
+    def __init__(self, container):
+        super().__init__(container)
+
+        row = container.rowCount()
+
+        self.lbl_effect = QLabel(tr("RGBConfigurator", "Effect"))
+        container.addWidget(self.lbl_effect, row, 0)
+        self.effect = QComboBox()
+        self.effect.currentIndexChanged.connect(self.on_effect_changed)
+        container.addWidget(self.effect, row, 1)
+
+        self.lbl_brightness = QLabel(tr("RGBConfigurator", "Brightness"))
+        container.addWidget(self.lbl_brightness, row + 1, 0)
+        self.brightness = QSlider(QtCore.Qt.Horizontal)
+        self.brightness.setPageStep(1)
+        self.brightness.valueChanged.connect(lambda v: self.push(brightness=v))
+        container.addWidget(self.brightness, row + 1, 1)
+
+        self.lbl_speed = QLabel(tr("RGBConfigurator", "Speed"))
+        container.addWidget(self.lbl_speed, row + 2, 0)
+        self.speed = QSlider(QtCore.Qt.Horizontal)
+        self.speed.setPageStep(1)
+        self.speed.valueChanged.connect(lambda v: self.push(speed=v))
+        container.addWidget(self.speed, row + 2, 1)
+
+        self.lbl_direction = QLabel(tr("RGBConfigurator", "Reverse direction"))
+        container.addWidget(self.lbl_direction, row + 3, 0)
+        self.direction = QCheckBox()
+        self.direction.stateChanged.connect(lambda st: self.push(direction=1 if st else 0))
+        container.addWidget(self.direction, row + 3, 1)
+
+        self.lbl_fixed = QLabel(tr("RGBConfigurator", "Fixed colour"))
+        container.addWidget(self.lbl_fixed, row + 4, 0)
+        self.fixed = QCheckBox()
+        self.fixed.stateChanged.connect(self.on_fixed_changed)
+        container.addWidget(self.fixed, row + 4, 1)
+
+        self.lbl_color = QLabel(tr("RGBConfigurator", "Colour"))
+        container.addWidget(self.lbl_color, row + 5, 0)
+        self.color = ClickableLabel(" ")
+        self.color.clicked.connect(self.on_color)
+        container.addWidget(self.color, row + 5, 1)
+
+        self.lbl_keys = QLabel(tr("RGBConfigurator", "Key colours"))
+        container.addWidget(self.lbl_keys, row + 6, 0)
+        self.btn_keys = QPushButton(tr("RGBConfigurator", "Edit key colours..."))
+        self.btn_keys.clicked.connect(self.on_key_colors)
+        container.addWidget(self.btn_keys, row + 6, 1)
+
+        self.widgets = [self.lbl_effect, self.effect, self.lbl_brightness, self.brightness,
+                        self.lbl_speed, self.speed, self.lbl_direction, self.direction,
+                        self.lbl_fixed, self.fixed, self.lbl_color, self.color,
+                        self.lbl_keys, self.btn_keys]
+
+    def valid(self):
+        return isinstance(self.device, VialKeyboard) and getattr(self.device.keyboard, "lighting_sdcx", False)
+
+    def show(self):
+        super().show()
+        self.update_visibility()
+
+    def current_effect(self):
+        return self.keyboard.model.effect(self.keyboard.light.mode)
+
+    def update_visibility(self):
+        if not self.valid():
+            return
+        e = self.current_effect()
+        fixed = bool(self.keyboard.light.fixed_color)
+        for widgets, visible in [
+            ((self.lbl_brightness, self.brightness), e is None or e.brightness),
+            ((self.lbl_speed, self.speed), e is None or e.speed),
+            ((self.lbl_direction, self.direction), e is None or e.direction),
+            ((self.lbl_fixed, self.fixed), e is None or e.color),
+            ((self.lbl_color, self.color), (e is None or e.color) and fixed),
+        ]:
+            for w in widgets:
+                w.setVisible(bool(visible))
+
+    def update_from_keyboard(self):
+        if not self.valid():
+            return
+        kb = self.keyboard
+        light = kb.light
+
+        self.effect.clear()
+        for e in kb.model.effects:
+            self.effect.addItem(tr("RGBConfigurator", e.name), e.value)
+        idx = self.effect.findData(light.mode)
+        if idx < 0:
+            self.effect.addItem("Effect {}".format(light.mode), light.mode)
+            idx = self.effect.count() - 1
+        self.effect.setCurrentIndex(idx)
+
+        self.brightness.setMaximum(kb.model.brightness_levels - 1)
+        self.brightness.setValue(light.brightness)
+        self.speed.setMaximum(kb.model.speed_levels - 1)
+        self.speed.setValue(light.speed)
+        self.direction.setChecked(bool(light.direction))
+        self.fixed.setChecked(bool(light.fixed_color))
+        self.color.setStyleSheet("QWidget { background-color: %s}" % self.current_color().name())
+        self.update_visibility()
+
+    def current_color(self):
+        light = self.keyboard.light
+        return QColor.fromHsvF(light.h / 255.0, light.s / 255.0, max(light.v, 40) / 255.0)
+
+    def push(self, **fields):
+        self.keyboard.set_sdcx_light(**fields)
+
+    def on_effect_changed(self, index):
+        mode = self.effect.itemData(index)
+        if mode is None or mode == self.keyboard.light.mode:
+            return
+        self.keyboard.set_sdcx_effect(mode)
+        self.update.emit()
+
+    def on_fixed_changed(self, state):
+        self.push(fixed_color=1 if state else 0)
+        self.update_visibility()
+
+    def on_color(self):
+        self.dlg_color = QColorDialog()
+        self.dlg_color.setModal(True)
+        self.dlg_color.finished.connect(self.on_color_finished)
+        self.dlg_color.setCurrentColor(self.current_color())
+        self.dlg_color.show()
+
+    def on_color_finished(self):
+        color = self.dlg_color.selectedColor()
+        if not color.isValid():
+            return
+        h, s, v, a = color.getHsvF()
+        if h < 0:
+            h = 0
+        self.push(h=int(255 * h), s=int(255 * s), v=int(255 * v))
+        self.color.setStyleSheet("QWidget { background-color: %s}" % self.current_color().name())
+
+    def on_key_colors(self):
+        self.dlg_keys = SdcxKeyColorDialog(self.keyboard)
+        self.dlg_keys.setModal(True)
+        self.dlg_keys.show()
+
+
 class RGBConfigurator(BasicEditor):
 
-    def __init__(self):
+    def __init__(self, layout_editor=None):
         super().__init__()
 
         self.addStretch()
@@ -399,23 +631,53 @@ class RGBConfigurator(BasicEditor):
         self.handler_rgblight.update.connect(self.update_from_keyboard)
         self.handler_vialrgb = VialRGBHandler(self.container)
         self.handler_vialrgb.update.connect(self.update_from_keyboard)
-        self.handlers = [self.handler_backlight, self.handler_rgblight, self.handler_vialrgb]
+        self.handler_sdcx = SdcxLightingHandler(self.container)
+        self.handler_sdcx.update.connect(self.update_from_keyboard)
+        self.handlers = [self.handler_backlight, self.handler_rgblight, self.handler_vialrgb, self.handler_sdcx]
+
+        # "Direct Per-Key Control": per-key colour editor, shown in place of the colour/brightness/speed controls
+        self.key_colors_panel = KeyColorsPanel(layout_editor)
+        self.key_colors_panel.hide()
+        self.addWidget(self.key_colors_panel, 1)
 
         self.addStretch()
         buttons = QHBoxLayout()
         buttons.addStretch()
-        save_btn = QPushButton(tr("RGBConfigurator", "Save"))
-        buttons.addWidget(save_btn)
-        save_btn.clicked.connect(self.on_save)
+        self.save_btn = QPushButton(tr("RGBConfigurator", "Save"))
+        buttons.addWidget(self.save_btn)
+        self.save_btn.clicked.connect(self.on_save)
         self.addLayout(buttons)
 
     def on_save(self):
+        # per-key colours are saved separately from the effect / brightness settings
+        if self.key_colors_panel.isVisible() or self.key_colors_panel.dirty:
+            if not self.key_colors_panel.commit():
+                return
         self.device.keyboard.save_rgb()
+
+    def key_colors_available(self):
+        return isinstance(self.device, VialKeyboard) and self.device.keyboard.lighting_vialrgb \
+               and getattr(self.device.keyboard, "key_colors_supported", False)
+
+    def update_key_colors_panel(self):
+        show = self.key_colors_available() and self.device.keyboard.key_colors_active \
+               and self.key_colors_panel.device is self.device
+        self.key_colors_panel.setVisible(bool(show))
+        if show:
+            self.key_colors_panel.reload_rotation()
+            self.key_colors_panel.ensure_loaded()
+            self.key_colors_panel.refresh()
+
+    def activate(self):
+        # the Keymap tab may have rotated the layout meanwhile
+        if self.key_colors_panel.isVisible():
+            self.key_colors_panel.reload_rotation()
+            self.key_colors_panel.refresh()
 
     def valid(self):
         return isinstance(self.device, VialKeyboard) and \
                (self.device.keyboard.lighting_qmk_rgblight or self.device.keyboard.lighting_qmk_backlight
-                or self.device.keyboard.lighting_vialrgb)
+                or self.device.keyboard.lighting_vialrgb or getattr(self.device.keyboard, "lighting_sdcx", False))
 
     def block_signals(self):
         for h in self.handlers:
@@ -434,6 +696,7 @@ class RGBConfigurator(BasicEditor):
             h.update_from_keyboard()
 
         self.unblock_signals()
+        self.update_key_colors_panel()
 
     def rebuild(self, device):
         super().rebuild(device)
@@ -444,4 +707,11 @@ class RGBConfigurator(BasicEditor):
         if not self.valid():
             return
 
+        # SDCX keypads store lighting changes immediately; there is nothing to save
+        self.save_btn.setVisible(not getattr(self.device.keyboard, "lighting_sdcx", False))
+
         self.update_from_keyboard()
+
+        # per-key colour page: needs the key_colors status read by update_from_keyboard above
+        self.key_colors_panel.set_device(self.device if self.key_colors_available() else None)
+        self.update_key_colors_panel()

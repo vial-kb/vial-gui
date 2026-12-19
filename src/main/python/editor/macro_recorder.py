@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import sys
 
-from PyQt5.QtWidgets import QPushButton, QHBoxLayout, QWidget, QLabel
+from PyQt5.QtWidgets import QPushButton, QHBoxLayout, QWidget, QLabel, QMessageBox
 
 from editor.basic_editor import BasicEditor
 from macro.macro_action import ActionText, ActionTap, ActionDown, ActionUp
@@ -9,6 +9,7 @@ from macro.macro_action_ui import ui_action
 from macro.macro_key import KeyString, KeyDown, KeyUp, KeyTap
 from macro.macro_optimizer import macro_optimize
 from macro.macro_tab import MacroTab
+from protocol.keyboard_comm import KeycodeNotSupported
 from unlocker import Unlocker
 from util import tr
 from vial_device import VialKeyboard
@@ -149,7 +150,7 @@ class MacroRecorder(BasicEditor):
             return
 
         data = self.serialize()
-        memory = len(data)
+        memory = self.keyboard.macro_memory_usage(data)
         self.lbl_memory.setText("Memory used by macros: {}/{}".format(memory, self.keyboard.macro_memory))
         self.btn_save.setEnabled(data != self.keyboard.macro and memory <= self.keyboard.macro_memory)
         self.lbl_memory.setStyleSheet("QLabel { color: red; }" if memory > self.keyboard.macro_memory else "")
@@ -177,5 +178,8 @@ class MacroRecorder(BasicEditor):
 
     def on_save(self):
         Unlocker.unlock(self.device.keyboard)
-        self.keyboard.set_macro(self.serialize())
+        try:
+            self.keyboard.set_macro(self.serialize())
+        except KeycodeNotSupported as e:
+            QMessageBox.warning(self.parentWidget(), "", tr("MacroRecorder", "The macros were not saved: {}").format(e))
         self.on_change()

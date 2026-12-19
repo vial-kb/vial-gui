@@ -93,10 +93,36 @@ def is_rawhid(desc, quiet):
     return True
 
 
+def is_sdcx_interface(desc, quiet):
+    """ Whether this HID interface is the vendor configuration interface of an SDCX keypad """
+    from sdcx.transport import USAGE_PAGE, USAGE
+
+    # the keypad also exposes ordinary keyboard/consumer interfaces; only the
+    # vendor one (0xFF00/0x02) accepts configuration commands
+    if desc.get("usage_page") != USAGE_PAGE or desc.get("usage") != USAGE:
+        return False
+
+    if not sys.platform.startswith("linux"):
+        return True
+
+    dev = hid.device()
+    try:
+        dev.open_path(desc["path"])
+    except OSError as e:
+        if not quiet:
+            logging.warning("is_sdcx_interface: {} cannot be opened: {} - see the udev rule for SDCX keypads"
+                            .format(desc["path"], e))
+        return False
+    dev.close()
+    return True
+
+
 def find_vial_devices(via_stack_json, sideload_vid=None, sideload_pid=None, quiet=False):
-    from vial_device import VialBootloader, VialKeyboard, VialDummyKeyboard
+    from vial_device import VialBootloader, VialKeyboard, VialDummyKeyboard, SdcxKeyboardDevice
+    from sdcx.models import find_model
 
     filtered = []
+    sdcx_paths = set()
     for dev in hid.enumerate():
         if dev["vendor_id"] == sideload_vid and dev["product_id"] == sideload_pid:
             if not quiet:
@@ -125,6 +151,16 @@ def find_vial_devices(via_stack_json, sideload_vid=None, sideload_pid=None, quie
                 ))
             if is_rawhid(dev, quiet):
                 filtered.append(VialKeyboard(dev, via_stack=True))
+        elif find_model(dev["vendor_id"], dev["product_id"]) is not None:
+            # hidapi can list the same interface once per usage; keep one entry per path
+            if dev["path"] in sdcx_paths:
+                continue
+            if is_sdcx_interface(dev, quiet):
+                if not quiet:
+                    logging.info("Matching VID={:04X}, PID={:04X}, path={} - SDCX keypad".format(
+                        dev["vendor_id"], dev["product_id"], dev["path"]))
+                sdcx_paths.add(dev["path"])
+                filtered.append(SdcxKeyboardDevice(dev, find_model(dev["vendor_id"], dev["product_id"])))
 
     if sideload_vid == sideload_pid == 0:
         filtered.append(VialDummyKeyboard())

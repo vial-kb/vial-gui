@@ -165,6 +165,10 @@ class ProtocolMacro(BaseProtocol):
         self.reload_macros_early()
         self.reload_macros_late()
 
+    def macro_memory_usage(self, data):
+        """ Bytes of keyboard memory the serialized macros take (backends with their own encoding override this) """
+        return len(data)
+
     def set_macro(self, data):
         if len(data) > self.macro_memory:
             raise RuntimeError("the macro is too big: got {} max {}".format(len(data), self.macro_memory))
